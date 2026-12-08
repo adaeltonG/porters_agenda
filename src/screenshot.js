@@ -97,12 +97,16 @@ function hasVBorder(g, W, x, y0, y1) {
  */
 /**
  * From a row/column ink profile, the span that holds the text: drops thin strips that touch
- * the cell edge (left-over borders, shading) and lines that are almost solid.
+ * the cell edge (left-over borders, shading) and lines that are almost solid: borders and link
+ * underlines, 1-2 pixels thick. A thicker band of dense lines is bold text (~80% filled), kept.
  */
 function textSpan(profile, across) {
+  const dense = (i) => profile[i] >= across * 0.6;
+  const solid = (i) => profile[i] >= across * 0.9 ||
+    (dense(i) && !(dense(i - 1) && dense(i - 2)) && !(dense(i + 1) && dense(i + 2)) && !(dense(i - 1) && dense(i + 1)));
   const runs = [];
   for (let i = 0; i < profile.length; i++) {
-    const on = profile[i] > 0 && profile[i] < across * 0.6;
+    const on = profile[i] > 0 && !solid(i);
     if (on && (!runs.length || runs.at(-1).end !== i - 1)) runs.push({ start: i, end: i });
     else if (on) runs.at(-1).end = i;
   }
@@ -202,6 +206,52 @@ export async function readScreenshot(buffer) {
   return { table, lastRowCut: grid.lastRowCut };
 }
 
+/**
+ * The lines of text inside an ink box, split at blank pixel rows (at least 2 rows of gap, and
+ * each line at least 5 pixels tall). Returns [ink] when there's only one line.
+ */
+function textLines(g, W, ink) {
+  const rowsOn = [];
+  for (let y = ink.y0; y < ink.y1; y++) {
+    let on = false;
+    for (let x = ink.x0; x < ink.x1 && !on; x++) if (Math.abs(g[y * W + x] - ink.bg) > INK) on = true;
+    rowsOn.push(on);
+  }
+  let lines = [];
+  for (let i = 0; i < rowsOn.length; i++) {
+    if (!rowsOn[i]) continue;
+    if (lines.length && lines.at(-1)[1] === i) lines.at(-1)[1] = i + 1;
+    else lines.push([i, i + 1]);
+  }
+  // slivers (the dot of an "i", a comma's tail) belong to the line next to them
+  for (let k = 0; k < lines.length && lines.length > 1; ) {
+    const [a, b] = lines[k];
+    if (b - a >= 5) { k++; continue; }
+    const prevGap = k > 0 ? a - lines[k - 1][1] : Infinity, nextGap = k < lines.length - 1 ? lines[k + 1][0] - b : Infinity;
+    if (prevGap <= nextGap) lines[k - 1][1] = b; else lines[k + 1][0] = a;
+    lines.splice(k, 1);
+    k = 0;
+  }
+  lines = lines.filter(([a, b]) => b - a >= 5);
+  if (lines.length < 2) return [ink];
+  return lines.map(([a, b]) => {
+    const y0 = ink.y0 + a, y1 = ink.y0 + b;
+    let x0 = ink.x1, x1 = ink.x0;
+    for (let y = y0; y < y1; y++) for (let x = ink.x0; x < ink.x1; x++) {
+      if (Math.abs(g[y * W + x] - ink.bg) > INK) { if (x < x0) x0 = x; if (x >= x1) x1 = x + 1; }
+    }
+    return { ...ink, x0, x1, y0, y1 };
+  });
+}
+
+/** Is there text ink on the vertical line x, within the rows of an ink box? */
+function inkAt(g, W, x, ink) {
+  for (let y = ink.y0; y < ink.y1; y++) {
+    for (let dx = -1; dx <= 1; dx++) if (Math.abs(g[y * W + x + dx] - ink.bg) > INK) return true;
+  }
+  return false;
+}
+
 /** Median grey level inside a box (a black-filled rota cell is very dark). */
 function median(g, W, x0, y0, x1, y1) {
   const hist = new Uint32Array(256);
@@ -245,18 +295,38 @@ export async function readGrid(buffer, { merge = true, minColumns = 8 } = {}) {
     cells.push(cur);
 
     const out = [];
-    for (const cell of cells) {
-      const box = { x0: columns[cell.c0].a, x1: columns[cell.c1].b, y0: rb.a, y1: rb.b };
+    const read = (c0, c1) => {
+      const box = { x0: columns[c0].a, x1: columns[c1].b, y0: rb.a, y1: rb.b };
       const ink = findInk(g, W, box.x0 + 3, box.y0 + 3, box.x1 - 3, box.y1 - 3);
       const dark = median(g, W, box.x0 + 3, box.y0 + 3, box.x1 - 3, box.y1 - 3) < 70;
-      out.push({ col: cell.c0, span: cell.c1 - cell.c0 + 1, box, ink, dark, text: ink ? null : "" });
+      return { col: c0, span: c1 - c0 + 1, box, ink, dark, text: ink ? null : "" };
+    };
+    for (const cell of cells) {
+      const merged = read(cell.c0, cell.c1);
+      if (merged.span === 1 || !merged.ink || cells.length <= 2) { out.push(merged); continue; }
+      // In tall rows a faint border can be missed, which glues neighbouring cells together
+      // ("Mona 27/11/2026", or the Agenda text landing in the Setup column). Text that really
+      // runs across a column line is one cell; otherwise each column is read on its own.
+      const crosses = [];
+      for (let c = cell.c0 + 1; c <= cell.c1; c++) crosses.push(inkAt(g, W, Math.round((columns[c - 1].b + columns[c].a) / 2), merged.ink));
+      if (crosses.some(Boolean)) { out.push(merged); continue; }
+      for (let c = cell.c0; c <= cell.c1; c++) out.push(read(c, c));
     }
     rows.push({ band: rb, cells: out });
   }
 
   // OCR all non-empty cells (sequentially on one worker: keeps memory low)
+  // A short cell with two lines of text ("Tom, Pablo, Jeet" over "Hospitality: Tom, Estefani")
+  // is too short to be read as a block, and as a "single line" it comes out as gibberish: each
+  // line is read on its own. Taller cells (paragraphs of notes) read better as a block.
   await Promise.all(rows.flatMap((r) => r.cells.filter((c) => c.text === null)
-    .map(async (c) => { c.text = await ocrCell(img, W, H, c.ink); })));
+    .map(async (c) => {
+      const short = c.ink.y1 - c.ink.y0 + 8 < 26; // what ocrCell would read as a single line
+      const lines = short ? textLines(g, W, c.ink) : [c.ink];
+      c.text = lines.length > 1
+        ? (await Promise.all(lines.map((l) => ocrCell(img, W, H, l)))).filter(Boolean).join("\n")
+        : await ocrCell(img, W, H, c.ink);
+    })));
 
   const lastRowCut = H - rowBands.at(-1).b < 3 && hLines.length && hLines.at(-1).to < H - 4;
   return { columns, rows, width: W, height: H, lastRowCut };

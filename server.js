@@ -109,17 +109,30 @@ function parsePorters(raw, names) {
     const roles = labelRoles(m[1]);
     if (roles) labels.push({ end: m.index + m[0].length, roles });
   }
+  // names before the first label, on a "Both" cell like "Tom, Pablo, Jeet  Hospitality: Tom, Estefani":
+  // when every label is hospitality, those are the set-up team (and the other way round)
+  const SETUP_ROLES = ["S", "R"];
+  // (only for team labels, "Hospitality:" / "Set up:"; with task labels like "B:" an unlabelled name does it all)
+  const same = (a, b) => a.length === b.length && a.every((r) => b.includes(r));
+  const allHosp = labels.length && labels.every((l) => same(l.roles, HOSPITALITY_ROLES));
+  const allSetup = labels.length && labels.every((l) => same(l.roles, SETUP_ROLES));
+  const unlabelled = allHosp ? SETUP_ROLES : allSetup ? HOSPITALITY_ROLES : null;
   const out = [];
   for (const name of names) {
     const re = new RegExp(`\\b${escapeRe(name)}\\b`, "gi");
-    const roles = [];
-    let found = false, m;
+    let roles = [];
+    let found = false, all = false, m;
     while ((m = re.exec(text))) {
       found = true;
       const label = labels.filter((l) => l.end <= m.index).at(-1);
       if (label) roles.push(...label.roles);
+      else if (unlabelled) roles.push(...unlabelled);
+      else all = true; // named with no label: the whole job
     }
-    if (found) out.push({ name, roles: [...new Set(roles)] });
+    roles = [...new Set(roles)];
+    // on both teams = every task
+    if (all || [...SETUP_ROLES, ...HOSPITALITY_ROLES].every((r) => roles.includes(r))) roles = [];
+    if (found) out.push({ name, roles });
   }
   return out;
 }
@@ -170,7 +183,9 @@ function makeJob(row, { idCounts, ocr = false } = {}) {
   }
 
   const hostList = Array.isArray(row.hosts) ? row.hosts : blankish(row.host).split(/\s*(?:,|&|\/|\band\b)\s*/i);
-  const hosts = [...new Set(hostList.map((h) => canonicalHost(blankish(h), knownHosts, ocr)).filter(Boolean))];
+  // OCR can pick up a stray bracket or bar from the cell edge ("[Molly Grant")
+  const trimEdge = (h) => (ocr ? str(h).replace(/^[\[\](){}|'"`.,:;\s]+|[\[\](){}|'"`,:;\s]+$/g, "") : h);
+  const hosts = [...new Set(hostList.map((h) => canonicalHost(blankish(trimEdge(h)), knownHosts, ocr)).filter(Boolean))];
 
   const site = str(row.site).toLowerCase();
   const job = {
@@ -182,7 +197,7 @@ function makeJob(row, { idCounts, ocr = false } = {}) {
     hosts,
     host: hosts.join(", "),
     vendor: blankish(row.vendor),
-    location: blankish(row.location),
+    location: fixPlace(blankish(row.location)),
     task: blankish(row.task), // what to do, when the sheet says it in words ("L33 Flexroom Clean")
     attendees: blankish(row.attendees),
     // notes keep their line breaks (a quick job's description can be several lines)
@@ -211,6 +226,58 @@ function makeJob(row, { idCounts, ocr = false } = {}) {
     job.id = n > 1 ? `${base}-${n}` : base;
   }
   return job;
+}
+
+/**
+ * A porter cell that gives each person a floor ("12ft – L26 – Tom  9ft – L30 – Pablo", e.g. the
+ * Christmas trees) becomes one job per floor, so each porter sees their own, with its location.
+ * OCR may read the "L" as "1" or "I". Any other row comes back as it is.
+ */
+function splitByFloor(row) {
+  const raw = str(row.portersRaw ?? (typeof row.porters === "string" ? row.porters : ""));
+  const names = store.porterNames();
+  const parts = [];
+  // sizes: OCR reads a 9 as G or O ("Gft")
+  const re = /(?:(?<![A-Za-z0-9])([0-9GgOoq]{1,2})\s*(?:ft|feet|')\s*[-–—:]*\s*)?(?<![A-Za-z0-9])[LlI1|]\s?(\d{1,2})\s*[-–—:]+\s*([A-Za-z][A-Za-z'-]+)/g;
+  for (const m of raw.matchAll(re)) {
+    const name = names.find((n) => n.toLowerCase() === m[3].toLowerCase());
+    if (name) parts.push({ size: m[1] ? `${m[1].replace(/[GgOoq]/g, "9")}ft` : "", floor: `L${Number(m[2])}`, name });
+  }
+  if (parts.length < 2 || new Set(parts.map((p) => p.floor)).size < 2) return [row];
+  // what the job is: the task, else a short Info cell ("Christmas Tree decorations")
+  // (when the reader couldn't make out a real word there, say so rather than show gibberish)
+  const shortInfo = row.info && row.info.length <= 60 && !/menu|\.\.\./i.test(row.info) && /[A-Za-z]{5}/.test(row.info) ? row.info : "";
+  const what = row.task || shortInfo || "Job – check the screenshot";
+  return parts.map((p) => ({
+    ...row,
+    task: `${what}${p.size ? ` (${p.size})` : ""}`,
+    location: p.floor,
+    portersRaw: p.name,
+    porters: p.name,
+    info: row.task ? row.info : "", // otherwise Info became the title (or was unreadable)
+  }));
+}
+
+/** OCR reads "L29 Pantry Clean" as "129 Pantry Clean": put the L back when the location says L29. */
+function fixFloorTask(row) {
+  const m = /^[1I|l]\s?(\d{2})\b/.exec(row.task || "");
+  if (!m || !new RegExp(`\\bL\\s?${m[1]}\\b`, "i").test(row.location || "")) return row;
+  return { ...row, task: `L${m[1]}${row.task.slice(m[0].length)}` };
+}
+
+/**
+ * Rooms the sheet calls by name get their floor: "Ohana" is on L36, the Lounge is the L32 Social
+ * Lounge (a merged cell can come out as "L32 Social" on one row and "Loung" on the next).
+ */
+function fixPlace(text) {
+  const loc = str(text);
+  if (!loc) return loc;
+  if (/ohana/i.test(loc) && !/\bL\s?36\b/i.test(loc)) return `L36 ${loc.replace(/^L?\s?\d{1,2}\s*[-–]?\s*/i, "")}`;
+  if (/\bloung/i.test(loc) || /^(L\s?32\s+)?social$/i.test(loc)) {
+    if (/\bL\s?(?!32\b)\d{1,2}\b/i.test(loc)) return loc; // a lounge on another floor
+    return "L32 Social Lounge";
+  }
+  return loc;
 }
 
 // ---------- notifications ----------
@@ -647,8 +714,16 @@ app.post("/api/upload", auth, adminRequired, upload.array("images", 6), async (r
     const result = await extractRows(files, { porters: store.porterNames() });
     const ocr = files.some((f) => !isSheetFile(f));
     const idCounts = {};
-    const fresh = result.rows.map((r) => makeJob({ ...r, date: r.date || today(), site }, { idCounts, ocr }));
+    const fresh = result.rows.flatMap(splitByFloor).map((r) => makeJob({ ...fixFloorTask(r), date: r.date || today(), site }, { idCounts, ocr }));
     const dates = [...new Set(fresh.map((j) => j.date))];
+
+    // porters written on the sheet that couldn't be read: say so, rather than quietly auto-assigning
+    result.warnings = result.warnings || [];
+    for (const j of fresh) {
+      if (j.portersRaw && !j.porters.length && !j.everyone) {
+        result.warnings.push(`Couldn't read the porters for ${j.host || j.task || j.location} ("${j.portersRaw}") – check who's on it.`);
+      }
+    }
 
     // keep the screenshots so people can compare later; a spreadsheet file isn't kept
     const names = [];

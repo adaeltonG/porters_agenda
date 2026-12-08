@@ -128,6 +128,9 @@ export function parseSlot(raw) {
   if (!text || /^(n|no|-+|n\/a|none|x)$/i.test(text)) return { needed: false, time: "", note: "" };
   if (/^(y|yes|tbc)$/i.test(text)) return { needed: true, time: "", note: /tbc/i.test(text) ? "TBC" : "" };
   const times = findTimes(text);
+  // 1-3 stray characters with no time ("pL", "MN", "F.") are smudges the screenshot reader
+  // picked up in an empty cell (or an "N" read twice), not a task
+  if (!times.length && text.replace(/[^A-Za-z0-9]/g, "").length <= 3 && !/\d|^(am|pm)$/i.test(text)) return { needed: false, time: "", note: "" };
   if (!times.length) return { needed: true, time: "", note: text };
   const first = times[0];
   // "8:00 - 9:00" / "2:30 to 3pm" (optionally followed by a note)
@@ -191,7 +194,7 @@ function fixPorterNames(text, porters) {
 
 /** "32-Co8" -> "32-C08", "28C19" -> "28-C19" */
 function fixRoom(text) {
-  return text.replace(/\b(L?\d{2})\s*[-.]?\s*[cC]\s*([0-9oOlI]{2})\b/g, (_, a, b) =>
+  return text.replace(/\b(L?\d{2})\s*[-.,]?\s*[cC]\s*([0-9oOlI]{2})\b/g, (_, a, b) =>
     `${a}-C${b.replace(/[oO]/g, "0").replace(/[lI]/g, "1")}`);
 }
 
@@ -291,6 +294,8 @@ export function interpretTable(table, { ocr = false, porters = [], map: givenMap
     if (ocr) {
       infoLines = infoLines.map((l) => fixOcrWords(cleanChipLine(l))).filter(Boolean);
       row.location = fixRoom(row.location);
+      // "Ne", "ia 3": an "N" plus smudges, not a room (rooms have a number: "L33", "29-C11")
+      if (row.location.replace(/[^A-Za-z0-9]/g, "").length <= 3 && !/^L?\s?\d{1,3}$/i.test(row.location.trim())) row.location = "";
       row.porters = fixPorterNames(row.porters, porters);
       row.vendor = fixOcrWords(row.vendor);
     }
@@ -327,7 +332,8 @@ export function interpretTable(table, { ocr = false, porters = [], map: givenMap
 
     // a row needs something to act on: porters alone, with every other cell "N", is not a job
     const anySlot = SLOTS.some((s) => row[s].needed);
-    if (!row.host && !row.location && !row.task && !anySlot) continue;
+    // a row needs a place, a host, a task or a time - or at least porters and something in Info
+    if (!row.host && !row.location && !row.task && !anySlot && !(row.porters && row.info)) continue;
 
     const name = [row.task, row.host, row.location].filter(Boolean).join(" · ") || "a row";
     if (!row.date) warnings.push(`${label}Couldn't read a date for ${name}.`);
