@@ -148,6 +148,18 @@ async function ocrCell(img, W, H, ink) {
   const width = Math.min(W, ink.x1 + m) - left, height = Math.min(H, ink.y1 + m) - top;
   // small text is scaled up more: Tesseract likes letters ~30px tall
   const scale = Math.min(6, Math.max(3, Math.round(40 / Math.min(height, 14))));
+  const text = await ocrAt(img, ink, left, top, width, height, scale);
+  // Tiny text can lose its first character at 3x ("30" read as "0", "TCW" as "cw"). A short
+  // read is tried once more, bigger, and the bigger read is kept only if it contains the first.
+  // (Reading everything bigger was tried: it fixed these but broke other cells.)
+  const shortRead = /^\d{1,2}$/.test(text) || (/^[a-z]{2,3}$/i.test(text) && !/^(no|na|yes)$/i.test(text));
+  if (!shortRead || scale > 3 || ink.y1 - ink.y0 > 10) return text;
+  const bigger = await ocrAt(img, ink, left, top, width, height, 4);
+  const a = text.toLowerCase(), b = bigger.toLowerCase();
+  return /^[a-z0-9]+$/i.test(bigger) && b.length > a.length && b.length <= a.length + 2 && b.includes(a) ? bigger : text;
+}
+
+async function ocrAt(img, ink, left, top, width, height, scale) {
   const { data, info } = await sharp(img)
     .extract({ left, top, width, height })
     .greyscale()
