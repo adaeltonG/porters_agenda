@@ -126,10 +126,7 @@ function findTimes(text) {
 export function parseSlot(raw) {
   const text = norm(raw);
   if (!text || /^(n|no|-+|n\/a|none|x)$/i.test(text)) return { needed: false, time: "", note: "" };
-  if (/^(y|yes|tbc)$/i.test(text)) return { needed: true, time: "", note: /tbc/i.test(text) ? "TBC" : "" };
-  // "TCW" (tea, coffee, water) with no time is a real request, not a smudge
-  if (/^t\.?\s?c\.?\s?w\.?$/i.test(text)) return { needed: true, time: "", note: "TCW" };
-  const times = findTimes(text);
+  if (/^(y|yes|tbc)$/i.test(text)) return { needed: true, time: "", note: /tbc/i.test(text) ? "TBC" : "" };  const times = findTimes(text);
   // 1-3 stray characters with no time ("pL", "MN", "F.") are smudges the screenshot reader
   // picked up in an empty cell (or an "N" read twice), not a task
   if (!times.length && text.replace(/[^A-Za-z0-9]/g, "").length <= 3 && !/\d|^(am|pm)$/i.test(text)) return { needed: false, time: "", note: "" };
