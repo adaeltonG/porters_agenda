@@ -37,7 +37,7 @@ const WEEKDAY = /^(mon|tues?|wed(nes)?|thu(rs)?|fri|sat(ur)?|sun)(day)?\b/i;
 
 const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 /** The sheet fills unused cells with "N", "N/A" or "-": those mean nothing to do. */
-const BLANK_RE = /^(n|no|-+|n\/a|na|none|null|x)$/i;
+const BLANK_RE = /^(n|no|-+|n\/a|na|none|null|x)[\s.,:;~`'|-]*$/i; // OCR can add a stray mark: "N -"
 const blank = (s) => (BLANK_RE.test(norm(s)) ? "" : norm(s));
 
 // "20", "20 pax", "approx 20", "20-25", "~30 guests"
@@ -159,7 +159,7 @@ export function parseDate(raw) {
 
 function parseOwner(raw) {
   const t = norm(raw).toLowerCase();
-  if (/h?osp|spital/.test(t)) return "Hospitality"; // narrow columns cut it to "ospitality"
+  if (/h?osp|spital|ality$/.test(t)) return "Hospitality"; // narrow columns cut it to "ospitality", "Rality"
   if (/mov|over/.test(t)) return "Movers";
   if (/both|^b?oth/.test(t)) return "Both";
   return "Other";
@@ -194,7 +194,7 @@ function fixPorterNames(text, porters) {
 
 /** "32-Co8" -> "32-C08", "28C19" -> "28-C19" */
 function fixRoom(text) {
-  return text.replace(/\b(L?\d{2})\s*[-.,]?\s*[cC]\s*([0-9oOlI]{2})\b/g, (_, a, b) =>
+  return text.replace(/\b(L?\d{2})\s*[-.,:]{0,2}\s*[cC]\s*([0-9oOlI]{2})\b/g, (_, a, b) =>
     `${a}-C${b.replace(/[oO]/g, "0").replace(/[lI]/g, "1")}`);
 }
 

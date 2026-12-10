@@ -144,8 +144,11 @@ function findInk(g, W, x0, y0, x1, y1) {
 
 async function ocrCell(img, W, H, ink) {
   const m = 4;
-  const left = Math.max(0, ink.x0 - m), top = Math.max(0, ink.y0 - m);
-  const width = Math.min(W, ink.x1 + m) - left, height = Math.min(H, ink.y1 + m) - top;
+  // in a thin row the margin stays inside the cell: it would otherwise take in the table lines
+  // above and below, and those turn the text into nonsense ("27-C12" read as "prisons")
+  const clip = ink.clip || { x0: 0, y0: 0, x1: W, y1: H };
+  const left = Math.max(0, clip.x0, ink.x0 - m), top = Math.max(0, clip.y0, ink.y0 - m);
+  const width = Math.min(W, clip.x1, ink.x1 + m) - left, height = Math.min(H, clip.y1, ink.y1 + m) - top;
   // small text is scaled up more: Tesseract likes letters ~30px tall
   const scale = Math.min(6, Math.max(3, Math.round(40 / Math.min(height, 14))));
   const text = await ocrAt(img, ink, left, top, width, height, scale);
@@ -310,6 +313,7 @@ export async function readGrid(buffer, { merge = true, minColumns = 8 } = {}) {
     const read = (c0, c1) => {
       const box = { x0: columns[c0].a, x1: columns[c1].b, y0: rb.a, y1: rb.b };
       const ink = findInk(g, W, box.x0 + 3, box.y0 + 3, box.x1 - 3, box.y1 - 3);
+      if (ink && rb.b - rb.a < 20) ink.clip = { x0: box.x0 + 2, y0: box.y0 + 2, x1: box.x1 - 2, y1: box.y1 - 2 };
       const dark = median(g, W, box.x0 + 3, box.y0 + 3, box.x1 - 3, box.y1 - 3) < 70;
       return { col: c0, span: c1 - c0 + 1, box, ink, dark, text: ink ? null : "" };
     };
