@@ -421,3 +421,25 @@ div.f { display: block; margin-top: 12px; font-size: 13px; font-weight: 650; col
 .pick-chips label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .pick-chips.off input { accent-color: var(--late); }
 .pick-chips.off label:has(input:checked) { border-color: var(--late); background: var(--late-soft); color: var(--late); }
+
+/* My rota */
+.rota-wk { margin: 18px 0 8px; font-size: 15px; font-weight: 750; }
+.rota-wk:first-child { margin-top: 4px; }
+.rota-wk small { font-weight: 500; color: var(--muted); font-size: 13px; margin-left: 4px; }
+.rota-days { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.rd { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.rd-day { width: 40px; flex: none; text-align: center; font-size: 17px; font-weight: 700; line-height: 1.1; }
+.rd-day b { display: block; font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.rd-what { flex: 1; min-width: 0; }
+.rd-what b { display: block; font-size: 16px; }
+.rd-what small { display: block; color: var(--muted); font-size: 13px; }
+.rd.work { border-left: 4px solid var(--accent); }
+.rd.work.dsq { border-left-color: #2f7fd1; }
+.rd.off { opacity: .75; }
+.rd.off .rd-what b { color: var(--muted); }
+.rd.pto { background: color-mix(in srgb, #ffd60a 22%, var(--surface)); opacity: 1; }
+.rd.pto .rd-what b { color: inherit; }
+.rd.unknown .rd-what b { color: var(--muted); font-weight: 500; font-size: 14px; }
+.rd.today { box-shadow: 0 0 0 2px var(--accent); }
+.rd-tag { font-size: 11.5px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
+.rota-note { color: var(--muted); font-size: 13px; margin: 16px 0 4px; }

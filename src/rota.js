@@ -34,6 +34,8 @@ export function normCode(text, dark = false) {
   // "9AM" doesn't match \bAM\b, so "PM (9am to 6pm)" is a PM shift
   const shift = /\b(AM|PM)\b/.exec(t);
   if (shift) return shift[1] + (/\bD\s?[S5]\s?[QO0]\b/.test(t) ? " DSQ" : "");
+  // "DSQ till 9am": at DSQ first thing, then at the Tower for the rest of an AM shift
+  if (/\bD\s?[S5]\s?A?\s?[QO0]\b.*\b(TILL|UNTIL|TIL)\b/.test(t)) return "AM";
   return dark ? "OFF" : t.slice(0, 24);
 }
 
@@ -139,7 +141,7 @@ export async function readRota(files, today) {
       for (const tab of await readSheetFile(f)) tables.push(tab.table);
     } else {
       const { readGrid } = await import("./screenshot.js");
-      const grid = await readGrid(f.buffer, { merge: false, minColumns: 4 });
+      const grid = await readGrid(f.buffer, { merge: false, minColumns: 4, steps: true });
       tables.push(grid.rows.map((r) => {
         const cells = new Array(grid.columns.length).fill(null).map(() => ({ text: "" }));
         for (const c of r.cells) cells[c.col] = { text: c.text || "", dark: c.dark };

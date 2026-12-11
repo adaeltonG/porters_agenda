@@ -1042,6 +1042,15 @@ document.addEventListener("click", async (e) => {
     case "this-week": return loadRota(localToday());
     case "rota-up": return showRotaUpload();
     case "rota-shot": return showShots(rota?.upload, "Rota");
+    case "rota-send": {
+      const wk = rotaWeek || localToday();
+      if (!await ask({ title: "Send everyone their rota?", name: `Week of ${fmtDay(wk, { weekday: "short", day: "numeric", month: "short" })}`, text: "Each porter on this week's rota gets a notification with their own shifts. Tapping it opens their rota in the app.", ok: "Send" })) return;
+      try {
+        const r = await api("api/admin/rota/notify", { method: "POST", body: { week: wk } });
+        toast(r.reached.length ? `Sent to ${r.reached.length} of ${r.people} (${r.reached.join(", ")}). The rest haven't turned notifications on.` : "Nobody on this week's rota has notifications turned on.");
+      } catch (err) { toast(err.message); }
+      return;
+    }
     case "away-del":
       if (!await ask({ title: "Cancel this holiday?", name: el.dataset.what, ok: "Cancel it", danger: true })) return;
       try { await api(`api/admin/away/${el.dataset.id}`, { method: "DELETE" }); loadRota(rotaWeek); } catch (err) { toast(err.message); }

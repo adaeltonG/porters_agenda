@@ -1017,6 +1017,59 @@ app.get("/api/admin/rota", adminOnly, (req, res) => {
   });
 });
 
+/**
+ * One porter's days from `from` (a Monday) for `n` days: what the rota says, with booked
+ * holidays and the admin's marks counted. `known` is false for a day the rota doesn't cover.
+ */
+function myRota(name, from, n) {
+  const k = name.toLowerCase();
+  return Array.from({ length: n }, (_, i) => addDays(from, i)).map((date) => {
+    const e = planFor(date).find((x) => x.name.toLowerCase() === k);
+    if (!e) return { date, known: false };
+    const known = Boolean(e.rota) || e.why === "away" || e.why === "marked";
+    return { date, known, code: e.rota, label: e.label, works: e.works, site: e.site, from: e.from, to: e.to, why: e.why };
+  });
+}
+
+/** The porter's own rota: this week and next, Monday to Sunday. */
+app.get("/api/rota", auth, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const p = store.porterByName(req.porter);
+  if (!p) return res.status(404).json({ error: "You're not on the team list." });
+  res.json({ today: today(), name: p.name, sites: SITES, days: myRota(p.name, mondayOf(today()), 14) });
+});
+
+const DAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/** "Mon AM · Tue AM · Wed PM DSQ · Thu PTO · Fri AM" (weekend days only when working). */
+function rotaLine(days) {
+  return days.map((d, i) => {
+    if (i >= 5 && !(d.known && d.works)) return "";
+    const what = d.why === "away" ? "Holiday" : !d.known ? "–" : d.works ? (d.code || d.label || "In") : (d.label || "Off");
+    return `${DAY_SHORT[i]} ${what}`;
+  }).filter(Boolean).join(" · ");
+}
+
+/** Sends everyone on a week's rota their own week; tapping it opens the Rota in the app. */
+async function notifyRota(week) {
+  const from = mondayOf(week);
+  const on = new Set(store.rotaBetween(from, addDays(from, 6)).map((r) => r.porter.toLowerCase()));
+  const title = from > mondayOf(today()) ? "Your Rota for Next Week" : "Your Rota for This Week";
+  const people = store.porters().filter((p) => on.has(p.name.toLowerCase()));
+  let sent = 0;
+  const reached = [];
+  for (const p of people) {
+    const n = await notify(store, [p.name], { title, body: rotaLine(myRota(p.name, from, 7)), tag: `rota-${from}`, url: "./#rota" });
+    sent += n;
+    if (n) reached.push(p.name);
+  }
+  return { week: from, people: people.length, reached, sent };
+}
+
+app.post("/api/admin/rota/notify", adminOnly, async (req, res) => {
+  const week = isDate(req.body?.week) ? req.body.week : addDays(today(), 7);
+  try { res.json({ ok: true, ...(await notifyRota(week)) }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 /** Changing one rota cell by hand. An empty code clears it. */
 app.put("/api/admin/rota", adminOnly, (req, res) => {
   const { date, name } = req.body || {};

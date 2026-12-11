@@ -53,6 +53,34 @@ function lineScores(g, W, H) {
   return { v, h };
 }
 
+/**
+ * Column borders drawn as a wide coloured strip or just a change of fill (the rota's light blue
+ * names column next to the white days) have no thin dark line. They show as a sharp step in
+ * brightness at the same x down most of the image, flat on both sides (text never lines up
+ * like that). Returns those steps as line positions, steps a few pixels apart (both sides of
+ * a strip) as one.
+ */
+function stepLines(g, W, H, vLines) {
+  const s = new Float32Array(W);
+  for (let y = 0; y < H; y++) {
+    const r = y * W;
+    for (let x = 4; x < W - 4; x++) {
+      const l = g[r + x - 2], rt = g[r + x + 2];
+      if (Math.abs(l - rt) > 20 && Math.abs(l - g[r + x - 4]) < 8 && Math.abs(rt - g[r + x + 4]) < 8) s[x]++;
+    }
+  }
+  for (let x = 0; x < W; x++) s[x] /= H;
+  const out = [];
+  for (const p of peaks(s, 0.5)) {
+    if (p.from < 12 || p.to > W - 12) continue;
+    if (vLines.some((l) => l.to >= p.from - 12 && l.from <= p.to + 12)) continue;
+    const last = out.at(-1);
+    if (last && p.from - last.to < 12) last.to = p.to;
+    else out.push({ ...p });
+  }
+  return out;
+}
+
 /** Group neighbouring positions over the threshold into single line positions. */
 function peaks(scores, threshold) {
   const out = [];
@@ -281,15 +309,17 @@ function median(g, W, x0, y0, x1, y1) {
  * opts.merge (default true): join cells that have no border between them. The rota turns
  * this off - its coloured rows hide some borders, and every day must be read on its own.
  * opts.minColumns: how many columns a table needs before we believe it's the grid.
+ * opts.steps: also split columns where the fill changes sharply with no line (see stepLines).
  */
-export async function readGrid(buffer, { merge = true, minColumns = 8 } = {}) {
+export async function readGrid(buffer, { merge = true, minColumns = 8, steps = false } = {}) {
   const img = await sharp(buffer).rotate().toBuffer();
   const { data: g, info } = await sharp(img).greyscale().raw().toBuffer({ resolveWithObject: true });
   const W = info.width, H = info.height;
   if (W < 300 || H < 60) throw new Error("This image is too small to read.");
 
   const { v, h } = lineScores(g, W, H);
-  const vLines = peaks(v, 0.3);
+  let vLines = peaks(v, 0.3);
+  if (steps) vLines = [...vLines, ...stepLines(g, W, H, vLines)].sort((a, b) => a.from - b.from);
   const hLines = peaks(h, 0.3);
   const columns = bands(vLines, W, 12);
   const rowBands = bands(hLines, H, 12);

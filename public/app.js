@@ -490,11 +490,53 @@ function showMenu() {
     <li><button data-act="add">${icon("plus")}<span>Add a job by hand</span></button></li>
     <li><a href="admin.html">${icon("table")}<span>Admin dashboard</span></a></li>` : ""}
     ${dayUpload()?.images?.length ? `<li><button data-act="shots">${icon("image")}<span>View original screenshot</span></button></li>` : ""}
+    <li><button data-act="rota">${icon("calendar")}<span>My rota<small>Your shifts this week and next</small></span></button></li>
     ${pushMenuItem()}
     <li><button data-act="refresh">${icon("refresh")}<span>Refresh</span></button></li>
     <li><button data-act="switch">${icon("user")}<span>Switch person<small>Signed in as ${esc(me)}</small></span></button></li>
   </ul>
   ${dayUpload()?.at ? `<p style="color:var(--muted);font-size:13px;margin-top:16px">Agenda uploaded by ${esc(dayUpload().by || "someone")} ${ago(dayUpload().at)}.</p>` : ""}`);
+}
+
+// ---------- my rota ----------
+// The porter's own week from the rota (holidays and the admin's marks count), this week and next.
+// Opened from the calendar button, the menu, or by tapping the "Your Rota" notification ("#rota").
+const SITE_NAME = { tower: "The Tower", dsq: "DSQ" };
+function rotaDayHTML(d, today) {
+  const date = new Date(d.date + "T12:00:00");
+  const day = `<span class="rd-day"><b>${esc(date.toLocaleDateString("en-GB", { weekday: "short" }))}</b>${date.getDate()}</span>`;
+  let what, sub = "", cls = "";
+  if (!d.known) { what = "Not on the rota yet"; cls = "unknown"; }
+  else if (d.why === "away") { what = "Holiday"; cls = "off pto"; }
+  else if (!d.works) { what = d.label === "PTO" ? "PTO" : d.label || "Off"; cls = d.label === "PTO" ? "off pto" : "off"; }
+  else {
+    const shift = /^(AM|PM)/.exec(d.code || "")?.[1] || (d.why === "marked" ? "In" : d.label);
+    what = d.code === "SIC" ? "SIC" : shift;
+    sub = [d.from && d.to ? `${d.from}–${d.to}` : "", d.code === "SIC" ? "Level 37" : SITE_NAME[d.site] || ""].filter(Boolean).join(" · ");
+    cls = d.site === "dsq" ? "work dsq" : "work";
+  }
+  return `<li class="rd ${cls}${d.date === today ? " today" : ""}">${day}<span class="rd-what"><b>${esc(what)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>${d.date === today ? `<span class="rd-tag">Today</span>` : ""}</li>`;
+}
+async function showRota() {
+  if (asHost() || !me) return;
+  sheet.dataset.kind = "rota";
+  openSheet("My rota", `<div class="working"><div class="spinner"></div></div>`);
+  try {
+    const r = await api("api/rota");
+    if (sheet.dataset.kind !== "rota") return;
+    const week = (days, title) => `<h3 class="rota-wk">${title} <small>${esc(fmtDay(days[0].date))} – ${esc(fmtDay(days[6].date))}</small></h3>
+      <ul class="rota-days">${days.map((d) => rotaDayHTML(d, r.today)).join("")}</ul>`;
+    $("#sheetBody").innerHTML = `${week(r.days.slice(0, 7), "This week")}${week(r.days.slice(7, 14), "Next week")}
+      <p class="rota-note">AM 06:30–15:30 · PM 09:00–18:00. Something wrong? Tell the admin.</p>`;
+  } catch (e) {
+    if (sheet.dataset.kind === "rota") $("#sheetBody").innerHTML = `<p>${esc(e.message)}</p>`;
+  }
+}
+/** "#rota" in the address (from a notification): open it once, then drop the hash. */
+function openFromHash(url = location.href) {
+  if (!/#rota\b/.test(url) || asHost() || !me) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  showRota();
 }
 
 // ---------- upload ----------
@@ -631,6 +673,7 @@ document.addEventListener("click", (e) => {
     case "delete": return deleteJob(id);
     case "upload": return showUpload();
     case "shots": return showShots();
+    case "rota": return showRota();
     case "refresh": closeSheet(); return refresh(true).then(() => toast("Up to date"));
     case "switch": closeSheet(); return showLogin();
     case "push-on": return enablePush();
@@ -641,6 +684,7 @@ document.addEventListener("click", (e) => {
 });
 $("#menuBtn").addEventListener("click", showMenu);
 $("#shotBtn").addEventListener("click", showShots);
+$("#rotaBtn").addEventListener("click", showRota);
 $("#fab").addEventListener("click", showUpload);
 $("#hideDoneBtn").addEventListener("click", () => { hideDone = !hideDone; store.set("hideDone", hideDone); render(); });
 
@@ -702,7 +746,11 @@ document.addEventListener("visibilitychange", backOnScreen);
 window.addEventListener("pageshow", backOnScreen);
 window.addEventListener("focus", backOnScreen);
 // tapping a notification while the app is open
-navigator.serviceWorker?.addEventListener("message", (e) => { if (e.data?.type === "refresh" && signedIn()) refresh(true); });
+navigator.serviceWorker?.addEventListener("message", (e) => {
+  if (e.data?.type !== "refresh" || !signedIn()) return;
+  refresh(true);
+  if (e.data.url) openFromHash(e.data.url);
+});
 
 // ---------- login ----------
 // Two tabs: porters pick their name + team PIN; hosts type the PIN, then pick their name.
@@ -818,7 +866,9 @@ function startApp() {
   $("#app").hidden = false;
   const cached = store.get(`cache.${role}`, null);
   if (cached && !state) { state = cached; render(); }
+  $("#rotaBtn").hidden = asHost();
   refresh(true);
+  openFromHash();
 }
 
 (async function boot() {
@@ -902,7 +952,7 @@ function keyBytes(b64) {
 }
 
 async function subscription(create) {
-  const reg = await navigator.serviceWorker.register("sw.js");
+  const reg = await navigator.serviceWorker.register("sw.js?v=2");
   await navigator.serviceWorker.ready;
   let sub = await reg.pushManager.getSubscription();
   if (!sub && create) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(cfg.pushKey) });
